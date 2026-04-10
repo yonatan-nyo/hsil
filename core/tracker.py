@@ -25,7 +25,7 @@ except ImportError:
 # ── Configuration ──────────────────────────────────────────────────────────────
 ARUCO_DICT_TYPE = cv2.aruco.DICT_4X4_50
 MARKER_SIZE_CM = 6.0          # Physical size of printed marker side (cm) — adjust after printing!
-BONE_MARKER_ID = 1            # Marker attached to bone/target
+BONE_MARKER_IDS = [1, 4, 5]   # Markers attached to bone/target
 DRILL_MARKER_IDS = [2, 3]     # Markers attached to drill/tool (Left / Right)
 TARGET_DEPTH_CM = 3.0         # Default target drilling depth (cm) — overridable from UI
 DEVIATION_THRESHOLD_DEG = 5.0 # Alert threshold (degrees)
@@ -360,9 +360,10 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         corners, ids, _ = detector.detectMarkers(gray)
 
-        bone_found = drill_found = False
-        rvec_bone = tvec_bone = rvec_drill = tvec_drill = None
-        bone_px = drill_px = None
+        detected_bones = []
+        drill_found = False
+        rvec_drill = tvec_drill_raw = tvec_drill_tip = drill_px = None
+        drill_id = 2
 
         if ids is not None and state.tracking_active:
             ids_flat = ids.flatten()
@@ -384,18 +385,24 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
                 px = _get_marker_center_px(corners)
                 cx = int(corner[:, 0].mean())
                 cy = int(corner[:, 1].mean()) - 15
-                label = "BONE" if marker_id == BONE_MARKER_ID else "DRILL" if marker_id in DRILL_MARKER_IDS else f"ID{marker_id}"
+                label = "BONE" if marker_id in BONE_MARKER_IDS else "DRILL" if marker_id in DRILL_MARKER_IDS else f"ID{marker_id}"
                 cv2.putText(frame, label, (cx - 20, cy),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, COLOR_CYAN, 2, cv2.LINE_AA)
 
-                if marker_id == BONE_MARKER_ID:
+                if marker_id in BONE_MARKER_IDS:
                     rvec_bone = rvec
                     R_bone, _ = cv2.Rodrigues(rvec_bone)
                     off_bone = np.array(BONE_TARGET_OFFSET, float).reshape(3, 1)
-                    tvec_bone_raw = tvec.copy()
-                    tvec_bone_target = tvec + (R_bone @ off_bone).T
-                    bone_found = True
-                    bone_px = (int(corner[:, 0].mean()), int(corner[:, 1].mean()))
+                    t_raw = tvec.copy()
+                    t_target = tvec + (R_bone @ off_bone).T
+                    detected_bones.append({
+                        'id': marker_id,
+                        'rvec': rvec_bone,
+                        'R': R_bone,
+                        'tvec_raw': t_raw,
+                        'tvec_target': t_target,
+                        'px': (int(corner[:, 0].mean()), int(corner[:, 1].mean()))
+                    })
                     
                 elif marker_id in DRILL_MARKER_IDS:
                     if not drill_found: # Only take the first drill marker found
@@ -406,25 +413,47 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
                         tvec_drill_raw = tvec.copy()
                         tvec_drill_tip = tvec + (R_drill @ off_vec).T
                         drill_found = True
+                        drill_id = marker_id
                         drill_px = (int(corner[:, 0].mean()), int(corner[:, 1].mean()))
 
         # Compute metrics when both markers visible
-        if bone_found and drill_found and state.tracking_active:
+        if detected_bones and drill_found and state.tracking_active:
             
-            # ── Dynamic Target Boundary Logic ──
-            # Map drill tip into bone local space to find the closest edge on the marker square.
-            diff_local = R_bone.T @ (tvec_drill_tip.T - tvec_bone_raw.T) # 3x1
-            hs = MARKER_SIZE_CM / 2.0
+            # ── Dynamic Target Boundary & Closest Bone Logic ──
+            closest_bone = None
+            min_dist = float('inf')
+            best_bone_target = None
             
-            # Closest point on the bone marker boundary plane
-            closest_x = np.clip(diff_local[0, 0], -hs, hs)
-            closest_y = np.clip(diff_local[1, 0], -hs, hs)
-            closest_z = 0.0 # Surface plane
-            
-            closest_local = np.array([[closest_x], [closest_y], [closest_z]])
-            tvec_bone_target = tvec_bone_raw + (R_bone @ closest_local).T
+            for b in detected_bones:
+                # Map drill tip into this bone's local space to find the closest edge on the marker square.
+                diff_local = b['R'].T @ (tvec_drill_tip.T - b['tvec_raw'].T) # 3x1
+                hs = MARKER_SIZE_CM / 2.0
+                
+                # Closest point on the bone marker boundary plane
+                closest_x = np.clip(diff_local[0, 0], -hs, hs)
+                closest_y = np.clip(diff_local[1, 0], -hs, hs)
+                closest_z = 0.0 # Surface plane
+                
+                closest_local = np.array([[closest_x], [closest_y], [closest_z]])
+                t_target = b['tvec_raw'] + (b['R'] @ closest_local).T
+                
+                dist = float(np.linalg.norm(tvec_drill_tip.ravel() - t_target.ravel()))
+                if dist < min_dist:
+                    min_dist = dist
+                    best_bone_target = t_target
+                    closest_bone = b
 
-            # Store raw pose in state for 3D view and AR axes
+            # Store raw pose array explicitly for the 3D pipeline
+            state.all_bones = detected_bones
+            # Store primary target pose in state for AR axes and legacy logic
+            
+            # Use the closest bone as our absolute reference
+            rvec_bone = closest_bone['rvec']
+            tvec_bone_raw = closest_bone['tvec_raw']
+            tvec_bone_target = best_bone_target
+            R_bone = closest_bone['R']
+            bone_px = closest_bone['px']
+
             state.tvec_bone  = tvec_bone_raw.copy()
             state.rvec_bone  = rvec_bone.copy()
             state.tvec_drill = tvec_drill_raw.copy()
@@ -434,7 +463,7 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
             state.drill_id = drill_id
 
             # ArUco-based distance (distance between true tip and true target)
-            aruco_dist = compute_distance_cm(tvec_bone_target, tvec_drill_tip)
+            aruco_dist = min_dist
             state.angle_deg = compute_angle_deg(rvec_bone, rvec_drill, getattr(state, 'drill_id', 2))
             state.tracking_lost = False
 
@@ -477,12 +506,12 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
             state.tracking_lost = True
             state.distance_cm = None
             state.angle_deg = None
-            state.tvec_bone = state.tvec_drill = None
+            # Do NOT clear tvec_bone or tvec_drill, so 3D scene freezes at last known state
         elif state.tracking_active and ids is None:
             state.tracking_lost = True
             state.distance_cm = None
             state.angle_deg = None
-            state.tvec_bone = state.tvec_drill = None
+            # Do NOT clear tvec_bone or tvec_drill!
         else:
             state.tracking_lost = False
 
@@ -503,10 +532,12 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
             target_depth_cm=state.target_depth_cm,
             angle_deg=state.angle_deg,
             distance_cm=state.distance_cm,
-            width=360, height=300,
+            width=380, height=480,
             drill_id=getattr(state, 'drill_id', 2),
+            all_bones=getattr(state, 'all_bones', []),
         )
-        embed_pip(frame, pip_frame, margin=12)
+        state.pip_frame = pip_frame.copy()
+        # embed_pip(frame, pip_frame, margin=12)
 
         state.latest_frame = frame.copy()
 

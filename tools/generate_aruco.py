@@ -30,7 +30,9 @@ BORDER_PX = 40
 
 # Markers to generate: {id: label}
 MARKERS = {
-    1: "BONE TARGET",
+    1: "BONE TARGET 1",
+    4: "BONE TARGET 2",
+    5: "BONE TARGET 3",
     2: "DRILL LEFT",
     3: "DRILL RIGHT",
 }
@@ -84,7 +86,7 @@ def main():
     print("  1. Print the generated PNG files at actual size (100%)")
     print("  2. Measure the printed black square — record its size in cm")
     print("  3. Update MARKER_SIZE_CM in core/tracker.py accordingly")
-    print("  4. Stick Marker ID 1 on the 'bone' object")
+    print("  4. Stick Marker IDs 1, 4, 5 on the 'bone' objects")
     print("  5. Stick Marker ID 2 on the Left side of the drill")
     print("  6. Stick Marker ID 3 on the Right side of the drill")
     print("=" * 60)

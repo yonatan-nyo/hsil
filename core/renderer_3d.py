@@ -201,7 +201,8 @@ def render_3d_view(
     distance_cm: Optional[float],
     width: int = 380,
     height: int = 320,
-    drill_id: int = 2
+    drill_id: int = 2,
+    all_bones: list = None
 ) -> np.ndarray:
     """
     Render an isometric orthographic 3D view of the surgical scene.
@@ -280,13 +281,27 @@ def render_3d_view(
         _draw_footer(img, width, footer_y, angle_deg, distance_cm, target_depth_cm)
         return img
 
-    # ── Bone Mesh ─────────────────────────────────────────────────────────────
+    # ── Multiple Bone Meshes ──────────────────────────────────────────────────
     if _BONE_VERTS is not None:
-        # Bone surface is rendered at origin in display coords
-        _render_mesh(img, _BONE_VERTS, _BONE_FACES, _BONE_FILL, cx, cy, sc, _V_local, [0, 0, 0])
-    
-    lbl = _proj(_to_display([0, -2.5 - 0.9, 0]), cx, cy, sc, _V_local)
-    cv2.putText(img, "BONE", lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.36, _BONE_EDGE, 1, cv2.LINE_AA)
+        R_bone = _rot_matrix(rvec_bone)
+        
+        if not all_bones:
+            # Fallback if list is empty
+            _render_mesh(img, _BONE_VERTS, _BONE_FACES, _BONE_FILL, cx, cy, sc, _V_local, [0, 0, 0])
+        else:
+            for b in all_bones:
+                diff_cam = np.asarray(b['tvec_raw'], float).ravel() - np.asarray(tvec_bone, float).ravel()
+                is_main = bool(np.linalg.norm(diff_cam) < 0.1)
+                
+                diff_bone = R_bone.T @ diff_cam
+                bone_disp = _to_display(diff_bone)
+                
+                fill_color = _BONE_FILL if is_main else (40, 50, 70)
+                _render_mesh(img, _BONE_VERTS, _BONE_FACES, fill_color, cx, cy, sc, _V_local, bone_disp)
+                
+                lbl = _proj(bone_disp + _to_display([0, -2.5 - 0.9, 0]), cx, cy, sc, _V_local)
+                txt = "ACTIVE" if is_main else f"BONE {b.get('id', '')}"
+                cv2.putText(img, txt, lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.36, _BONE_EDGE if is_main else (80,100,120), 1, cv2.LINE_AA)
 
     # ── Coordinate axes ────────────────────────────────────────────────────────
     orig = _proj([0, 0, 0], cx, cy, sc, _V_local)

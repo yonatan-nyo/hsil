@@ -54,8 +54,9 @@ def _warm_up_camera(camera_index: int = 0) -> bool:
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 APP_TITLE = "AI Surgical Tracker — MVP"
-VIDEO_WIDTH = 960
-VIDEO_HEIGHT = 540
+VIDEO_WIDTH = 854
+VIDEO_HEIGHT = 480
+SCENE_WIDTH = 380
 PANEL_WIDTH = 280
 REFRESH_MS = 33   # ~30 FPS UI refresh
 
@@ -130,6 +131,13 @@ class SurgicalTrackerApp:
         self._canvas.create_text(VIDEO_WIDTH // 2, VIDEO_HEIGHT // 2,
                                   text="⏳  Starting camera...",
                                   fill=FG_MUTED, font=("Helvetica Neue", 14))
+
+        # 3D Scene View (Middle)
+        scene_frame = tk.Frame(content, bg=BG_DARK, width=SCENE_WIDTH, height=VIDEO_HEIGHT)
+        scene_frame.pack(side="left", fill="y", padx=4)
+        scene_frame.pack_propagate(False)
+        self._pip_label = tk.Label(scene_frame, bg=BG_DARK)
+        self._pip_label.pack(fill="both", expand=True)
 
         # Control panel (right)
         panel = tk.Frame(content, bg=BG_CARD, width=PANEL_WIDTH)
@@ -230,7 +238,7 @@ class SurgicalTrackerApp:
 
         # ── Instructions ──────────────────────────────────────────────────────
         tk.Frame(panel, bg=BG_ACCENT, height=1).pack(fill="x", padx=16, pady=8)
-        tk.Label(panel, text="Place Marker 1 on bone,\nMarker 2 on drill tip.\nPress Start to begin.",
+        tk.Label(panel, text="Place markers to begin.",
                  font=("Helvetica Neue", 9), bg=BG_CARD, fg=FG_MUTED,
                  justify="left").pack(padx=16, anchor="w")
 
@@ -307,6 +315,17 @@ class SurgicalTrackerApp:
             except Exception:
                 pass
 
+        # Update 3D scene (PiP frame)
+        if hasattr(self.state, 'pip_frame') and self.state.pip_frame is not None:
+            try:
+                pimg_bgr = self.state.pip_frame
+                pimg_rgb = cv2.cvtColor(pimg_bgr, cv2.COLOR_BGR2RGB)
+                photo = ImageTk.PhotoImage(image=Image.fromarray(pimg_rgb))
+                self._pip_label.config(image=photo)
+                self._pip_label._photo = photo
+            except Exception:
+                pass
+
         # Update metrics panel
         self._fps_label.config(text=f"FPS: {self.state.fps:.1f}")
 
@@ -371,7 +390,7 @@ def main():
     root.configure(bg=BG_DARK)
 
     # Center window on screen
-    total_w = VIDEO_WIDTH + PANEL_WIDTH
+    total_w = VIDEO_WIDTH + SCENE_WIDTH + PANEL_WIDTH + 8 # 8 for padding
     total_h = VIDEO_HEIGHT + 80  # header
     screen_w = root.winfo_screenwidth()
     screen_h = root.winfo_screenheight()
