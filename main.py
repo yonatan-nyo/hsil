@@ -27,11 +27,19 @@ import cv2
 import numpy as np
 from PIL import Image, ImageTk
 
+# Matplotlib for real-time plotting
+import matplotlib
+matplotlib.use('TkAgg')  # Use TkAgg backend for Tkinter embedding
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
+
 # Import our tracking engine
 from core.tracker import (
     TrackerState, start_tracking,
     DEVIATION_THRESHOLD_DEG, TARGET_DEPTH_CM
 )
+from core.sensor import SensorListener
 
 
 def _warm_up_camera(camera_index: int = 0) -> bool:
@@ -55,7 +63,7 @@ def _warm_up_camera(camera_index: int = 0) -> bool:
 # ── Constants ──────────────────────────────────────────────────────────────────
 APP_TITLE = "AI Surgical Tracker — MVP"
 VIDEO_WIDTH = 854
-VIDEO_HEIGHT = 480
+VIDEO_HEIGHT = 960
 SCENE_WIDTH = 380
 PANEL_WIDTH = 280
 REFRESH_MS = 33   # ~30 FPS UI refresh
@@ -89,6 +97,13 @@ class SurgicalTrackerApp:
         self.state = TrackerState()
         self.state.target_depth_cm = TARGET_DEPTH_CM
 
+        self.sensor = SensorListener()
+        self.sensor.start()
+
+        # ── dB history tracking for real-time graph ───────────────────────────
+        self.db_history = []
+        self.max_history = 300  # 10 seconds at 30 FPS
+        
         self._tracking_thread: threading.Thread | None = None
         self._running = True
 
@@ -166,6 +181,34 @@ class SurgicalTrackerApp:
         self._dist_label   = self._metric_row(metrics_frame, "DISTANCE", "--", FG_WHITE)
         self._remain_label = self._metric_row(metrics_frame, "REMAINING", "--", YELLOW)
         self._angle_label  = self._metric_row(metrics_frame, "DEVIATION", "--", FG_WHITE)
+        self._intensity_label = self._metric_row(metrics_frame, "INTENSITY (dB)", "--", CYAN)
+
+        # ── dB Graph ───────────────────────────────────────────────────────────
+        graph_frame = tk.Frame(panel, bg=BG_CARD)
+        graph_frame.pack(fill="both", expand=True, padx=8, pady=8)
+
+        # Create matplotlib figure for dB graph
+        self.fig = Figure(figsize=(3.2, 1.8), dpi=60, facecolor=BG_CARD, edgecolor='none')
+        self.ax = self.fig.add_subplot(111, facecolor=BG_DARK)
+        self.ax.set_ylim(0, 120)  # Match sensor range (0-120 dB SPL)
+        self.ax.set_xlim(0, self.max_history)
+        self.ax.set_ylabel("dB SPL", fontsize=8, color=FG_MUTED)
+        self.ax.set_xlabel("Time (frames)", fontsize=8, color=FG_MUTED)
+        self.ax.tick_params(colors=FG_MUTED, labelsize=7)
+        self.ax.grid(True, alpha=0.2, color=FG_MUTED)
+        
+        # Add threshold lines with reference levels
+        self.ax.axhline(y=30, color='#4a4a4a', linestyle=':', linewidth=0.8, alpha=0.3, label='Silence (30dB)')
+        self.ax.axhline(y=50, color=YELLOW, linestyle='--', linewidth=1, alpha=0.5, label='Warning (50dB)')
+        self.ax.axhline(y=60, color=RED, linestyle='--', linewidth=1, alpha=0.5, label='Critical (60dB)')
+        self.ax.axhline(y=85, color='#ff00ff', linestyle=':', linewidth=0.8, alpha=0.3, label='Loud (85dB)')
+        
+        self.line, = self.ax.plot([], [], color=CYAN, linewidth=2, label='Audio Level')
+        self.ax.legend(fontsize=6, loc='upper left', framealpha=0.8)
+        
+        self.canvas = FigureCanvasTkAgg(self.fig, master=graph_frame)
+        self.canvas.draw()
+        self.canvas.get_tk_widget().pack(fill="both", expand=True)
 
         # ── Separator ─────────────────────────────────────────────────────────
         tk.Frame(panel, bg=BG_ACCENT, height=1).pack(fill="x", padx=16, pady=8)
@@ -361,6 +404,40 @@ class SurgicalTrackerApp:
             self._angle_label.config(text=f"{angle:.1f}°", fg=color)
         else:
             self._angle_label.config(text="--", fg=FG_MUTED)
+
+        # Intensity (Sound/Vibration Level)
+        intensity = self.sensor.get_current_intensity()
+        intensity_color = RED if intensity > 60 else YELLOW if intensity > 50 else GREEN
+        self._intensity_label.config(text=f"{intensity:.1f} dB", fg=intensity_color)
+
+        # ── Update dB graph ────────────────────────────────────────────────────
+        self.db_history.append(intensity)
+        if len(self.db_history) > self.max_history:
+            self.db_history.pop(0)
+        
+        # Update line graph
+        x_data = list(range(len(self.db_history)))
+        self.line.set_data(x_data, self.db_history)
+        self.ax.set_xlim(max(0, len(self.db_history) - self.max_history), len(self.db_history))
+        self.canvas.draw_idle()
+
+        # Heat logic
+        THRESHOLD = 50.0  # Decibel threshold for drilling detection
+        if intensity > THRESHOLD and hasattr(self.state, 'tvec_drill_tip') and self.state.tvec_drill_tip is not None:
+            # Find closest bone to drill tip
+            closest_id = None
+            min_dist = float('inf')
+            for mid, bone in self.state.bones.items():
+                dist = np.linalg.norm(self.state.tvec_drill_tip - bone['tvec'])
+                if dist < min_dist:
+                    min_dist = dist
+                    closest_id = mid
+            if closest_id and min_dist < 10.0:  # Within 10cm
+                self.state.bones[closest_id]['heat'] = min(1.0, self.state.bones[closest_id]['heat'] + 0.3)
+
+        # Decay heat for all bones
+        for bone in self.state.bones.values():
+            bone['heat'] = max(0.0, bone['heat'] - 0.02)
 
         self.root.after(REFRESH_MS, self._refresh_ui)
 

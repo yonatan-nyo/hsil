@@ -21,6 +21,21 @@ _AZIM_DEG = -40         # rotate around vertical axis
 # ── Visual constants ───────────────────────────────────────────────────────────
 _DEVIATION_THRESH = 5.0
 
+def _heat_color(heat: float) -> tuple:
+    """Interpolate color based on heat level: 0.0 brown, 0.5 yellow, 1.0 red."""
+    heat = max(0.0, min(1.0, heat))
+    if heat <= 0.5:
+        t = heat / 0.5
+        brown = np.array([22, 40, 65])
+        yellow = np.array([0, 200, 255])
+        color = brown + t * (yellow - brown)
+    else:
+        t = (heat - 0.5) / 0.5
+        yellow = np.array([0, 200, 255])
+        red = np.array([0, 0, 255])
+        color = yellow + t * (red - yellow)
+    return tuple(color.astype(int))
+
 # Colors (BGR)
 _BG        = (14, 18, 24)
 _GRID      = (35, 45, 58)
@@ -192,8 +207,7 @@ def _auto_scale(drill_display: Optional[np.ndarray],
 
 
 def render_3d_view(
-    tvec_bone: Optional[np.ndarray],
-    rvec_bone: Optional[np.ndarray],
+    bones: dict,  # dict: marker_id -> {"tvec": np.ndarray, "rvec": np.ndarray, "heat": float}
     tvec_drill: Optional[np.ndarray],
     rvec_drill: Optional[np.ndarray],
     target_depth_cm: float,
@@ -201,14 +215,22 @@ def render_3d_view(
     distance_cm: Optional[float],
     width: int = 380,
     height: int = 320,
-    drill_id: int = 2,
-    all_bones: list = None
+    drill_id: int = 2
 ) -> np.ndarray:
     """
     Render an isometric orthographic 3D view of the surgical scene.
     Returns BGR image (height × width × 3).
     """
     img = np.full((height, width, 3), _BG, dtype=np.uint8)
+
+    # ── Extract primary bone from dict ─────────────────────────────────────────
+    tvec_bone = None
+    rvec_bone = None
+    if bones and len(bones) > 0:
+        # Use the bone with the smallest ID as primary
+        primary_id = min(bones.keys())
+        tvec_bone = bones[primary_id].get('tvec')
+        rvec_bone = bones[primary_id].get('rvec')
 
     # ── Title bar ─────────────────────────────────────────────────────────────
     title_h = 22
@@ -282,26 +304,20 @@ def render_3d_view(
         return img
 
     # ── Multiple Bone Meshes ──────────────────────────────────────────────────
-    if _BONE_VERTS is not None:
+    if _BONE_VERTS is not None and tvec_bone is not None and rvec_bone is not None and bones:
         R_bone = _rot_matrix(rvec_bone)
         
-        if not all_bones:
-            # Fallback if list is empty
-            _render_mesh(img, _BONE_VERTS, _BONE_FACES, _BONE_FILL, cx, cy, sc, _V_local, [0, 0, 0])
-        else:
-            for b in all_bones:
-                diff_cam = np.asarray(b['tvec_raw'], float).ravel() - np.asarray(tvec_bone, float).ravel()
-                is_main = bool(np.linalg.norm(diff_cam) < 0.1)
-                
-                diff_bone = R_bone.T @ diff_cam
-                bone_disp = _to_display(diff_bone)
-                
-                fill_color = _BONE_FILL if is_main else (40, 50, 70)
-                _render_mesh(img, _BONE_VERTS, _BONE_FACES, fill_color, cx, cy, sc, _V_local, bone_disp)
-                
-                lbl = _proj(bone_disp + _to_display([0, -2.5 - 0.9, 0]), cx, cy, sc, _V_local)
-                txt = "ACTIVE" if is_main else f"BONE {b.get('id', '')}"
-                cv2.putText(img, txt, lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.36, _BONE_EDGE if is_main else (80,100,120), 1, cv2.LINE_AA)
+        for bone_id, bone in bones.items():
+            diff_cam = np.asarray(bone['tvec'], float).ravel() - np.asarray(tvec_bone, float).ravel()
+            diff_bone = R_bone.T @ diff_cam
+            bone_disp = _to_display(diff_bone)
+            
+            fill_color = _heat_color(bone.get('heat', 0.0))
+            _render_mesh(img, _BONE_VERTS, _BONE_FACES, fill_color, cx, cy, sc, _V_local, bone_disp)
+            
+            lbl = _proj(bone_disp + _to_display([0, -2.5 - 0.9, 0]), cx, cy, sc, _V_local)
+            txt = f"BONE {bone_id}"
+            cv2.putText(img, txt, lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.36, _BONE_EDGE, 1, cv2.LINE_AA)
 
     # ── Coordinate axes ────────────────────────────────────────────────────────
     orig = _proj([0, 0, 0], cx, cy, sc, _V_local)

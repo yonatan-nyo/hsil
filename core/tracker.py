@@ -273,9 +273,8 @@ class TrackerState:
         self.fps = 0.0
         self.depth_mode: bool = False
         self.depth_distance_cm: Optional[float] = None
-        # Raw pose data for 3D view
-        self.tvec_bone: Optional[np.ndarray] = None
-        self.rvec_bone: Optional[np.ndarray] = None
+        # Raw pose data for 3D view - now supports multiple bones
+        self.bones = {}  # dict: marker_id -> {"tvec": np.ndarray, "rvec": np.ndarray, "heat": float}
         self.tvec_drill: Optional[np.ndarray] = None
         self.rvec_drill: Optional[np.ndarray] = None
 
@@ -416,10 +415,24 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
                         drill_id = marker_id
                         drill_px = (int(corner[:, 0].mean()), int(corner[:, 1].mean()))
 
+        # Update state.bones with detected bones
+        for b in detected_bones:
+            marker_id = b['id']
+            if marker_id not in state.bones:
+                state.bones[marker_id] = {"tvec": b['tvec_raw'], "rvec": b['rvec'], "heat": 0.0}
+            else:
+                state.bones[marker_id]["tvec"] = b['tvec_raw']
+                state.bones[marker_id]["rvec"] = b['rvec']
+                # Heat is updated externally
+
+        # Remove bones that are no longer detected
+        detected_ids = {b['id'] for b in detected_bones}
+        to_remove = [mid for mid in state.bones if mid not in detected_ids]
+        for mid in to_remove:
+            del state.bones[mid]
+
         # Compute metrics when both markers visible
         if detected_bones and drill_found and state.tracking_active:
-            
-            # ── Dynamic Target Boundary & Closest Bone Logic ──
             closest_bone = None
             min_dist = float('inf')
             best_bone_target = None
@@ -525,8 +538,7 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
 
         # ── 3D Scene PiP ──────────────────────────────────────────────────────
         pip_frame = render_3d_view(
-            tvec_bone=state.tvec_bone,
-            rvec_bone=state.rvec_bone,
+            bones=state.bones,
             tvec_drill=getattr(state, 'tvec_drill_tip', state.tvec_drill),
             rvec_drill=state.rvec_drill,
             target_depth_cm=state.target_depth_cm,
@@ -534,7 +546,6 @@ def start_tracking(state: TrackerState, camera_index: int = 0):
             distance_cm=state.distance_cm,
             width=380, height=480,
             drill_id=getattr(state, 'drill_id', 2),
-            all_bones=getattr(state, 'all_bones', []),
         )
         state.pip_frame = pip_frame.copy()
         # embed_pip(frame, pip_frame, margin=12)
