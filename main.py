@@ -62,7 +62,7 @@ def _warm_up_camera(camera_index: int = 0) -> bool:
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 APP_TITLE = "AI Surgical Tracker — MVP"
-VIDEO_WIDTH = 854
+VIDEO_WIDTH = 960
 VIDEO_HEIGHT = 960
 SCENE_WIDTH = 380
 PANEL_WIDTH = 280
@@ -422,7 +422,7 @@ class SurgicalTrackerApp:
         self.canvas.draw_idle()
 
         # Heat logic
-        THRESHOLD = 50.0  # Decibel threshold for drilling detection
+        THRESHOLD = 80.0  # Decibel threshold for drilling detection
         if intensity > THRESHOLD and hasattr(self.state, 'tvec_drill_tip') and self.state.tvec_drill_tip is not None:
             # Find closest bone to drill tip
             closest_id = None
